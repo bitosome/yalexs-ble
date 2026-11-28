@@ -265,10 +265,10 @@ def _lock_info(model: str) -> LockInfo:
     [
         ("SL-103", False),
         ("CERES", False),
-        # The Nordic Linus L2 reports its Li-ion pack through BATTERY_PACK.
-        ("Yale Linus L2", True),
+        ("Yale Linus L2", False),
         # Regional/firmware suffixes must still match the family.
         ("SL-103-EU", False),
+        ("Yale Linus L2 X", False),
         # A longer model number is a different model, not a variant.
         ("SL-1030", True),
         ("ASL-03", True),

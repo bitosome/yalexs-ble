@@ -96,33 +96,6 @@ AA_BATTERY_VOLTAGE_LIST = [
     voltage for voltage, _ in sorted(AA_BATTERY_VOLTAGE_TO_PERCENTAGE)
 ]
 AA_BATTERY_VOLTAGE_MAP = dict(AA_BATTERY_VOLTAGE_TO_PERCENTAGE)
-
-# Resting voltage of one Li-ion (NMC 18650) cell against state of charge,
-# ascending. The pack holds two in series: 8.40 V full, 6.54 V empty.
-LI_ION_CELL_VOLTAGE_TO_PERCENTAGE = (
-    (3.27, 0),
-    (3.61, 5),
-    (3.69, 10),
-    (3.71, 15),
-    (3.73, 20),
-    (3.75, 25),
-    (3.77, 30),
-    (3.79, 35),
-    (3.80, 40),
-    (3.82, 45),
-    (3.84, 50),
-    (3.85, 55),
-    (3.87, 60),
-    (3.91, 65),
-    (3.95, 70),
-    (3.98, 75),
-    (4.02, 80),
-    (4.08, 85),
-    (4.11, 90),
-    (4.15, 95),
-    (4.20, 100),
-)
-LI_ION_2S_CELLS = 2
 WrapFuncType = TypeVar("WrapFuncType", bound=Callable[..., Any])
 
 
@@ -146,19 +119,6 @@ def convert_voltage_to_percentage(voltage: float) -> int:
     if pos != 0:
         pos -= 1
     return AA_BATTERY_VOLTAGE_MAP[AA_BATTERY_VOLTAGE_LIST[pos]]
-
-
-def convert_li_ion_2s_voltage_to_percentage(voltage: float) -> int:
-    """Convert a 2S Li-ion pack voltage to percentage, interpolating the cell curve."""
-    cell = voltage / LI_ION_2S_CELLS
-    points = LI_ION_CELL_VOLTAGE_TO_PERCENTAGE
-    if cell <= points[0][0]:
-        return 0
-    if cell >= points[-1][0]:
-        return 100
-    pos = bisect.bisect_right([v for v, _ in points], cell)
-    (v_low, p_low), (v_high, p_high) = points[pos - 1], points[pos]
-    return round(p_low + (cell - v_low) * (p_high - p_low) / (v_high - v_low))
 
 
 def _settings_response_matcher(
@@ -455,8 +415,6 @@ class Lock:
                     return self._parse_lock_and_door_state(state)
                 if state[4] == StatusType.BATTERY.value:
                     return [self._parse_battery_state(state)]
-                if state[4] == StatusType.BATTERY_PACK.value:
-                    return [self._parse_battery_pack_state(state)]
                 if state[4] == StatusType.LOCK_EVENTS_UNREAD.value:
                     # Answered through unread_event_count(); no state to publish.
                     return ()
@@ -947,11 +905,6 @@ class Lock:
         percentage = convert_voltage_to_percentage(voltage / 4)
         return BatteryState(voltage, percentage)
 
-    def _parse_battery_pack_state(self, response: bytes) -> BatteryState:
-        """Parse the 2S Li-ion pack voltage, in millivolts at bytes 8-9."""
-        voltage = util._bytes_to_int(response[0x08:0x0A]) / 1000
-        return BatteryState(voltage, convert_li_ion_2s_voltage_to_percentage(voltage))
-
     async def _poll_status(self, status_type: StatusType, name: str) -> bytes:
         """Send a GetStatus for status_type and return the reply of that subtype."""
         _LOGGER.debug("%s: Executing %s", self.name, name)
@@ -980,9 +933,6 @@ class Lock:
 
     @raise_if_not_connected
     async def battery(self) -> BatteryState:
-        if self._lock_info is not None and self._lock_info.li_ion_battery_pack:
-            response = await self._poll_status(StatusType.BATTERY_PACK, "battery")
-            return self._parse_battery_pack_state(response)
         response = await self._poll_status(StatusType.BATTERY, "battery")
         return self._parse_battery_state(response)
 

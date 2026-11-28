@@ -3,7 +3,7 @@ import contextlib
 import logging
 from collections.abc import Callable, Iterable
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from bleak.exc import BleakError
@@ -41,7 +41,6 @@ from yalexs_ble.lock import (
     _operation_response_matcher,
     _poll_response_matcher,
     _settings_response_matcher,
-    convert_li_ion_2s_voltage_to_percentage,
     convert_voltage_to_percentage,
 )
 from yalexs_ble.session import (
@@ -1978,96 +1977,3 @@ def test_op_response_callback_fires_on_op_responses_not_acks() -> None:
     lock._parse_state(_op_response_frame(Commands.UNLOCK, OperationError.MECH_POSITION))
 
     assert op_calls == [1, 1]
-
-
-@pytest.mark.parametrize(
-    ("voltage", "percentage"),
-    [
-        (8.60, 100),  # above a full pack
-        (8.40, 100),  # 4.20 V a cell
-        (7.68, 50),  # 3.84 V a cell
-        (7.42, 15),  # 3.71 V a cell
-        (7.41, 14),  # 3.705 V a cell, between the 10 % and 15 % points
-        (7.22, 5),  # 3.61 V a cell
-        (6.54, 0),  # 3.27 V a cell, empty
-        (6.00, 0),  # below empty
-    ],
-)
-def test_li_ion_2s_voltage_to_percentage(voltage: float, percentage: int) -> None:
-    """The pack voltage maps through the per-cell curve of a two-cell pack."""
-    assert convert_li_ion_2s_voltage_to_percentage(voltage) == percentage
-
-
-def test_li_ion_2s_voltage_to_percentage_is_monotonic() -> None:
-    """A higher pack voltage never shows a lower percentage."""
-    readings = [
-        convert_li_ion_2s_voltage_to_percentage(mv / 1000)
-        for mv in range(6000, 8700, 5)
-    ]
-    assert readings == sorted(readings)
-
-
-def test_parse_getstatus_battery_pack() -> None:
-    """A GETSTATUS 0x03 reply carries the pack voltage in millivolts at bytes 8-9."""
-    lock = _make_lock()
-    # Captured from a Nordic Linus L2 in Yale-Libs/yalexs-ble#297: 0x1b7d mV.
-    frame = bytes.fromhex("bb0200a8030000007d1b0000000000000000")
-    result = lock._parse_state(frame)
-
-    assert result is not None
-    assert list(result) == [BatteryState(7.037, 4)]
-
-
-def _lock_with_model(model: str) -> Lock:
-    return Lock(
-        lambda: BLEDevice("aa:bb:cc:dd:ee:ff", "lock"),
-        "0800200c9a66",
-        1,
-        "mylock",
-        lambda _: None,
-        LockInfo(manufacturer="Yale", model=model, serial="x", firmware="1.0"),
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("model", "status_type", "frame_hex", "expected"),
-    [
-        (
-            "Yale Linus L2",
-            StatusType.BATTERY_PACK,
-            "bb0200a8030000007d1b0000000000000000",
-            BatteryState(7.037, 4),
-        ),
-        (
-            "ASL-03",
-            StatusType.BATTERY,
-            "bb02000f0f000000dc170000000000000000",
-            BatteryState(6.108, 93),
-        ),
-    ],
-    ids=["linus-l2-pack", "aa-lock"],
-)
-async def test_battery_requests_the_status_type_of_the_model(
-    model: str, status_type: StatusType, frame_hex: str, expected: BatteryState
-) -> None:
-    """A Linus L2 is asked for its pack voltage; other locks for the AA status."""
-    lock = _lock_with_model(model)
-    with (
-        patch.object(Lock, "is_connected", PropertyMock(return_value=True)),
-        patch.object(
-            lock, "_poll_status", AsyncMock(return_value=bytes.fromhex(frame_hex))
-        ) as poll,
-    ):
-        assert await lock.battery() == expected
-    poll.assert_awaited_once_with(status_type, "battery")
-
-
-def test_li_ion_battery_pack_models() -> None:
-    """Only the Nordic Linus L2 is read as a Li-ion pack; the SL-103 stays excluded."""
-    info = lambda model: LockInfo("Yale", model, "x", "1.0")  # noqa: E731
-    assert info("Yale Linus L2").li_ion_battery_pack is True
-    assert info("Yale Linus L2").battery_reporting is True
-    assert info("SL-103").li_ion_battery_pack is False
-    assert info("SL-103").battery_reporting is False
-    assert info("ASL-03").li_ion_battery_pack is False
