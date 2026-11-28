@@ -8653,3 +8653,52 @@ async def test_probe_reads_log_records_until_the_log_is_empty() -> None:
     assert result["log"][0]["record"].startswith("BatteryInfo(")
     assert mock_lock.get_log.await_count == 2
     assert push_lock._backlog_remaining is None
+
+
+# BatteryInfo (0x15) records read from a Nordic Linus L2 with firmware 3.2.7.
+_BATTERY_RECORD_OLD = bytes.fromhex("bb2d00d71593de026b5e2007636400000200")
+_BATTERY_RECORD_NEW = bytes.fromhex("bb2d009115bc05046b4c200e626400000200")
+
+
+@pytest.mark.asyncio
+async def test_a_drain_shows_the_newest_logged_battery_record() -> None:
+    """The battery of a Li-ion pack lock comes from its newest BatteryInfo record."""
+    push_lock, mock_lock, _ = _activity_push_lock(
+        [[_BATTERY_RECORD_OLD, _RECORDS[0], _BATTERY_RECORD_NEW, _GET_LOG_ERROR]],
+        count=3,
+    )
+    push_lock._lock_info = _lock_info("Yale Linus L2")
+    await _run_update(push_lock, mock_lock)
+
+    assert push_lock.battery == BatteryState(voltage=8.268, percentage=98)
+
+
+@pytest.mark.asyncio
+async def test_a_drain_that_fails_still_shows_the_battery_it_read() -> None:
+    """A record read before the link dropped is not lost."""
+    push_lock, mock_lock, _ = _activity_push_lock(
+        [[_BATTERY_RECORD_OLD, BleakError("disconnected")]], count=3
+    )
+    push_lock._lock_info = _lock_info("Yale Linus L2")
+    await _run_update(push_lock, mock_lock)
+
+    assert push_lock.battery == BatteryState(voltage=8.286, percentage=99)
+
+
+@pytest.mark.asyncio
+async def test_request_activity_drain_needs_a_consumer() -> None:
+    """A drain is only requested while a log record callback is registered."""
+    push_lock = _named_push_lock("aa:bb:cc:dd:ee:ff", always_connected=False)
+    push_lock._running = True
+    push_lock.request_activity_drain()
+    assert push_lock._activity_drain_pending is False
+
+    async def consumer(record: LogRecord, backlog: bool) -> None:
+        return None
+
+    push_lock.register_log_record_callback(consumer)
+    push_lock._activity_drain_pending = False
+    with patch.object(push_lock, "_schedule_future_update_with_debounce") as schedule:
+        push_lock.request_activity_drain()
+    assert push_lock._activity_drain_pending is True
+    schedule.assert_called_once()
