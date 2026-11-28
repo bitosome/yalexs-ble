@@ -50,7 +50,12 @@ YALE_MODEL_PREFIXES = ("YUR/",)  # Unity
 NO_BATTERY_SUPPORT_MODELS = {
     "SL-103",  # Linus L2
     "CERES",  # Smart code handle
-    "Yale Linus L2",  # Linus L2 Nordic
+}
+
+# Locks on the 2S Li-ion battery pack (2 x 18650, 7.2 V nominal, 2950 mAh) that
+# answer GetStatus 0x03 with the pack voltage instead of the AA battery status.
+LI_ION_2S_BATTERY_MODELS = {
+    "Yale Linus L2",  # Linus L2 Nordic, Yale-Libs/yalexs-ble#297
 }
 
 
@@ -148,6 +153,8 @@ class StatusType(IntEnum):
     DOOR_ONLY = 0x2E
     DOOR_AND_LOCK = 0x2F
     BATTERY = 0x0F
+    # Pack voltage on locks in LI_ION_2S_BATTERY_MODELS.
+    BATTERY_PACK = 0x03
     # The activity log's unread count: records no client has read yet.
     LOCK_EVENTS_UNREAD = 0x09
 
@@ -534,6 +541,11 @@ class LockInfo:
     def battery_reporting(self) -> bool:
         """Check if the lock answers battery status requests."""
         return not self._model_in(NO_BATTERY_SUPPORT_MODELS)
+
+    @property
+    def li_ion_battery_pack(self) -> bool:
+        """Check if the lock runs on the 2S Li-ion pack, read with BATTERY_PACK."""
+        return self._model_in(LI_ION_2S_BATTERY_MODELS)
 
     @property
     def brand(self) -> Brand | None:

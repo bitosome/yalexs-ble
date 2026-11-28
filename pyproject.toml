@@ -3,7 +3,7 @@ name = "yalexs-ble"
 # 4.1.2+local satisfies Home Assistant core's yalexs-ble==4.1.2 pins (yale,
 # august), so core does not reinstall 4.1.2 over this build. The code is
 # upstream 10.0.0 plus fixes; see __version__.
-version = "4.1.2+yalexsble10.0.0.bitosome.1"
+version = "4.1.2+yalexsble10.0.0.bitosome.2"
 description = "Bluetooth control of Yale and August locks"
 authors = [{ name = "J. Nick Koston", email = "nick@koston.org" }]
 license = "Apache-2.0"
