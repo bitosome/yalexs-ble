@@ -1027,6 +1027,59 @@ async def test_update_sets_slow_connection_params_when_always_connected():
     )
 
 
+def _always_connected_lock() -> PushLock:
+    push_lock = PushLock(
+        address="aa:bb:cc:dd:ee:ff",
+        key="0800200c9a66",
+        key_index=1,
+        always_connected=True,
+    )
+    push_lock._name = "Test Lock"
+    return push_lock
+
+
+@pytest.mark.asyncio
+async def test_slow_params_dropped_after_repeated_early_link_loss():
+    """Two link losses right after the request stop further requests."""
+    push_lock = _always_connected_lock()
+    client = MagicMock()
+    client.set_connection_params = AsyncMock()
+    lock = MagicMock()
+    lock.client = client
+
+    for _ in range(yalexs_ble.push.SLOW_PARAMS_DROP_LIMIT):
+        await push_lock._set_slow_connection_params(lock)
+        push_lock._disconnected_callback()
+        # A reconnect clears the per-connection flag.
+        push_lock._slow_params_set = False
+
+    assert push_lock._slow_params_disabled is True
+    client.set_connection_params.reset_mock()
+    await push_lock._set_slow_connection_params(lock)
+    client.set_connection_params.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_slow_params_kept_when_link_lost_later():
+    """A link lost long after the request does not count against them."""
+    push_lock = _always_connected_lock()
+    client = MagicMock()
+    client.set_connection_params = AsyncMock()
+    lock = MagicMock()
+    lock.client = client
+
+    for _ in range(yalexs_ble.push.SLOW_PARAMS_DROP_LIMIT + 1):
+        await push_lock._set_slow_connection_params(lock)
+        push_lock._slow_params_request_time -= (
+            yalexs_ble.push.SLOW_PARAMS_DROP_WINDOW + 1
+        )
+        push_lock._disconnected_callback()
+        push_lock._slow_params_set = False
+
+    assert push_lock._slow_params_disabled is False
+    assert push_lock._slow_params_drops == 0
+
+
 def test_slow_connection_params_are_latency_based():
     """Slow mode must idle via peripheral latency, not a long interval.
 
