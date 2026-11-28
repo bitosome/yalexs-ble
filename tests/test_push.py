@@ -8473,3 +8473,144 @@ async def test_an_op_response_the_lock_parses_holds_the_next_read_off():
     lock._parse_state(bytes(_with_checksum(_OP_RESPONSE_OK)))
 
     assert push_lock._earliest_update_time >= before + LOCK_STALE_STATE_DEBOUNCE_DELAY
+
+
+def _door_sense_lock(*, connected: bool) -> tuple[PushLock, MagicMock]:
+    """A push lock showing LOCKED and CLOSED, with a door sensor and a mock link."""
+    push_lock = _named_push_lock("aa:bb:cc:dd:ee:ff", always_connected=False)
+    push_lock._lock_state = LockState(
+        lock=LockStatus.LOCKED,
+        door=DoorStatus.CLOSED,
+        battery=None,
+        auth=None,
+        auto_lock=None,
+        auto_lock_prev=None,
+    )
+    push_lock._lock_info = MagicMock(model="Yale Linus L2", door_sense=True)
+    push_lock._running = True
+    push_lock._seen_this_session.add(DoorStatus)
+    push_lock._client = MagicMock(is_connected=connected)
+    mock_lock = MagicMock()
+    mock_lock.door_status = publishing_read(push_lock, DoorStatus.OPENED)
+    return push_lock, mock_lock
+
+
+async def _drain_background(push_lock: PushLock) -> None:
+    while push_lock._background_tasks:
+        await asyncio.gather(*push_lock._background_tasks)
+
+
+@pytest.mark.asyncio
+async def test_settled_lock_change_reads_the_door_in_the_same_session() -> None:
+    """A lock that settles at a new position has its door read while connected."""
+    push_lock, mock_lock = _door_sense_lock(connected=True)
+    with patch.object(
+        push_lock, "_ensure_connected", AsyncMock(return_value=mock_lock)
+    ):
+        push_lock._update_any_state([LockStatus.UNLOCKED])
+        await _drain_background(push_lock)
+
+    mock_lock.door_status.assert_called_once()
+    assert push_lock.lock_status == LockStatus.UNLOCKED
+    assert push_lock.door_status == DoorStatus.OPENED
+
+
+@pytest.mark.asyncio
+async def test_door_read_after_motion_waits_for_the_operation_lock() -> None:
+    """The door read queues behind a running update or operation."""
+    push_lock, mock_lock = _door_sense_lock(connected=True)
+    with patch.object(
+        push_lock, "_ensure_connected", AsyncMock(return_value=mock_lock)
+    ):
+        async with push_lock._operation_lock:
+            push_lock._update_any_state([LockStatus.UNLOCKED])
+            await asyncio.sleep(0)
+            mock_lock.door_status.assert_not_called()
+        await _drain_background(push_lock)
+
+    mock_lock.door_status.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_repeated_settles_share_one_door_read() -> None:
+    """Settles arriving while a door read is pending do not queue more reads."""
+    push_lock, mock_lock = _door_sense_lock(connected=True)
+    with patch.object(
+        push_lock, "_ensure_connected", AsyncMock(return_value=mock_lock)
+    ):
+        push_lock._update_any_state([LockStatus.UNLOCKED])
+        push_lock._update_any_state([LockStatus.LOCKED])
+        await _drain_background(push_lock)
+
+    mock_lock.door_status.assert_called_once()
+    assert push_lock._door_read_pending is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("start", "reported"),
+    [
+        (LockStatus.LOCKED, LockStatus.UNLOCKING),
+        (LockStatus.LOCKED, LockStatus.LOCKED),
+        (LockStatus.UNKNOWN, LockStatus.UNLOCKED),
+    ],
+)
+async def test_no_door_read_without_a_settled_move(
+    start: LockStatus, reported: LockStatus
+) -> None:
+    """Motion, a repeat, or a first reading does not read the door again."""
+    push_lock, mock_lock = _door_sense_lock(connected=True)
+    assert push_lock._lock_state is not None
+    push_lock._lock_state = replace(push_lock._lock_state, lock=start)
+    with patch.object(
+        push_lock, "_ensure_connected", AsyncMock(return_value=mock_lock)
+    ):
+        push_lock._update_any_state([reported])
+        await _drain_background(push_lock)
+
+    mock_lock.door_status.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_no_door_read_without_door_sense() -> None:
+    """A lock without a door sensor is never asked for the door."""
+    push_lock, mock_lock = _door_sense_lock(connected=True)
+    push_lock._lock_info = MagicMock(model="Yale Linus L2", door_sense=False)
+    with patch.object(
+        push_lock, "_ensure_connected", AsyncMock(return_value=mock_lock)
+    ):
+        push_lock._update_any_state([LockStatus.UNLOCKED])
+        await _drain_background(push_lock)
+
+    mock_lock.door_status.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_disconnected_lock_leaves_the_door_to_the_next_session() -> None:
+    """Without a link the door is not read now, and the next session reads it."""
+    push_lock, mock_lock = _door_sense_lock(connected=False)
+    ensure = AsyncMock(return_value=mock_lock)
+    with patch.object(push_lock, "_ensure_connected", ensure):
+        push_lock._update_any_state([LockStatus.UNLOCKED])
+        await _drain_background(push_lock)
+
+    ensure.assert_not_called()
+    mock_lock.door_status.assert_not_called()
+    assert DoorStatus not in push_lock._seen_this_session
+
+
+@pytest.mark.asyncio
+async def test_failed_door_read_after_motion_is_retried_next_session() -> None:
+    """A door read that fails marks the door unseen instead of raising."""
+    push_lock, mock_lock = _door_sense_lock(connected=True)
+    mock_lock.door_status = AsyncMock(side_effect=BleakError("link lost"))
+    with patch.object(
+        push_lock, "_ensure_connected", AsyncMock(return_value=mock_lock)
+    ):
+        push_lock._update_any_state([LockStatus.UNLOCKED])
+        await _drain_background(push_lock)
+
+    mock_lock.door_status.assert_called_once()
+    assert DoorStatus not in push_lock._seen_this_session
+    assert push_lock.door_status == DoorStatus.CLOSED
+    assert push_lock._door_read_pending is False

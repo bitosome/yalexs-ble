@@ -495,6 +495,7 @@ class PushLock:
         # the unread count.
         self._backlog_remaining: int | None = None
         self._activity_drain_pending = False
+        self._door_read_pending = False
         self._activity_drain_failures = self._activity_overruns = 0
         self._earliest_activity_drain_time = NEVER_TIME
         self._update_task: asyncio.Task[None] | None = None
@@ -775,6 +776,39 @@ class PushLock:
                 # A request, so the floor check and the keep-alive count from it.
                 self._last_operation_complete_time = time.monotonic()
                 self._reschedule_next_keep_alive()
+
+    def _schedule_door_read(self) -> None:
+        """Read the door after the lock settled at a new position."""
+        info = self._lock_info
+        if self._door_read_pending or info is None or not info.door_sense:
+            return
+        self._door_read_pending = True
+        self.background_task(self._read_door_after_motion())
+
+    async def _read_door_after_motion(self) -> None:
+        """Read the door in the session that reported the motion."""
+        try:
+            # Queued behind a running operation or update, which ends first.
+            async with self._operation_lock:
+                if not self._running or not self.is_connected:
+                    # The next session reads the door on its own.
+                    self._seen_this_session.discard(DoorStatus)
+                    return
+                # Connected, so this hands back the link without a connect.
+                lock = await self._ensure_connected()
+                try:
+                    await lock.door_status()
+                except (TimeoutError, *RETRYABLE_EXCEPTIONS) as ex:
+                    _LOGGER.debug(
+                        "%s: Door read after motion failed: %s", self.name, ex
+                    )
+                    self._seen_this_session.discard(DoorStatus)
+                    return
+                self._last_operation_complete_time = time.monotonic()
+                self._reset_disconnect_timer()
+                self._reschedule_next_keep_alive()
+        finally:
+            self._door_read_pending = False
 
     def _floor_outlasts_the_link(self) -> bool:
         """Whether the cycle at the floor's end would come after the idle cutoff."""
@@ -1420,6 +1454,10 @@ class PushLock:
         """Stage the lock pair of display into changes and record whether it settled."""
         if display.settled:
             self._seen_this_session.add(LockStatus)
+            if lock_state.lock not in (display.lock, LockStatus.UNKNOWN):
+                # Not every lock notifies a door change, and the door is read
+                # once per session, so read it while this session is up.
+                self._schedule_door_read()
         else:
             # An unsettled display must not suppress the follow-up poll.
             self._seen_this_session.discard(LockStatus)
