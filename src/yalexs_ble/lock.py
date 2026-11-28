@@ -905,6 +905,45 @@ class Lock:
         percentage = convert_voltage_to_percentage(voltage / 4)
         return BatteryState(voltage, percentage)
 
+    @raise_if_not_connected
+    async def probe_status(self, status_type: int, timeout: float) -> str | None:
+        """Diagnostic: the raw GetStatus reply for a status type, None if unanswered."""
+        assert self.session is not None  # nosec
+        command = self.session.build_operation_command(Commands.GETSTATUS, status_type)
+        try:
+            async with util.asyncio_timeout(timeout):
+                response = await self.session.execute(
+                    command,
+                    f"probe_status_{status_type:#04x}",
+                    _poll_response_matcher(Commands.GETSTATUS.value, status_type),
+                )
+        except TimeoutError:
+            return None
+        return response.hex()
+
+    @raise_if_not_connected
+    async def probe_gatt(self, timeout: float) -> list[dict[str, Any]]:
+        """Diagnostic: every GATT characteristic, with the value of readable ones."""
+        assert self.client is not None  # nosec
+        table: list[dict[str, Any]] = []
+        for service in self.client.services:
+            for char in service.characteristics:
+                entry: dict[str, Any] = {
+                    "service": service.uuid,
+                    "characteristic": char.uuid,
+                    "properties": list(char.properties),
+                }
+                if "read" in char.properties:
+                    try:
+                        async with util.asyncio_timeout(timeout):
+                            entry["value"] = (
+                                await self.client.read_gatt_char(char)
+                            ).hex()
+                    except (TimeoutError, BleakError) as err:
+                        entry["error"] = str(err) or type(err).__name__
+                table.append(entry)
+        return table
+
     async def _poll_status(self, status_type: StatusType, name: str) -> bytes:
         """Send a GetStatus for status_type and return the reply of that subtype."""
         _LOGGER.debug("%s: Executing %s", self.name, name)

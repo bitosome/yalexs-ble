@@ -8614,3 +8614,22 @@ async def test_failed_door_read_after_motion_is_retried_next_session() -> None:
     assert DoorStatus not in push_lock._seen_this_session
     assert push_lock.door_status == DoorStatus.CLOSED
     assert push_lock._door_read_pending is False
+
+
+@pytest.mark.asyncio
+async def test_probe_returns_raw_replies_and_the_gatt_table() -> None:
+    """The probe asks each status type in turn and reports silence as None."""
+    push_lock, mock_lock = _door_sense_lock(connected=True)
+    replies = {0x03: "bb0200a30300000066370000000000000000", 0x0F: None}
+    mock_lock.probe_status = AsyncMock(side_effect=lambda t, _timeout: replies[t])
+    mock_lock.probe_gatt = AsyncMock(return_value=[{"characteristic": "2a19"}])
+    with patch.object(
+        push_lock, "_ensure_connected", AsyncMock(return_value=mock_lock)
+    ):
+        result = await push_lock.probe([0x03, 0x0F], gatt=True, timeout=1.0)
+
+    assert result == {
+        "gatt": [{"characteristic": "2a19"}],
+        "status": {"0x03": replies[0x03], "0x0f": None},
+    }
+    mock_lock.probe_status.assert_has_awaits([call(0x03, 1.0), call(0x0F, 1.0)])

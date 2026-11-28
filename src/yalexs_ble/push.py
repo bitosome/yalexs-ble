@@ -777,6 +777,30 @@ class PushLock:
                 self._last_operation_complete_time = time.monotonic()
                 self._reschedule_next_keep_alive()
 
+    async def probe(
+        self,
+        status_types: Iterable[int] = (),
+        *,
+        gatt: bool = False,
+        timeout: float = 3.0,
+    ) -> dict[str, Any]:
+        """Diagnostic: raw GetStatus replies and the GATT table. Reads only."""
+        result: dict[str, Any] = {"status": {}}
+        async with self._operation_lock:
+            lock = await self._ensure_connected()
+            if gatt:
+                self._cancel_disconnect_timer()
+                result["gatt"] = await lock.probe_gatt(timeout)
+            for status_type in status_types:
+                # Each query must finish inside the idle disconnect delay.
+                self._reset_disconnect_timer()
+                result["status"][f"{status_type:#04x}"] = await lock.probe_status(
+                    status_type, timeout
+                )
+            self._last_operation_complete_time = time.monotonic()
+            self._reset_disconnect_timer()
+        return result
+
     def _schedule_door_read(self) -> None:
         """Read the door after the lock settled at a new position."""
         info = self._lock_info

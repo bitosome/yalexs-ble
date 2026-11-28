@@ -3,7 +3,7 @@ import contextlib
 import logging
 from collections.abc import Callable, Iterable
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 from bleak.exc import BleakError
@@ -1977,3 +1977,56 @@ def test_op_response_callback_fires_on_op_responses_not_acks() -> None:
     lock._parse_state(_op_response_frame(Commands.UNLOCK, OperationError.MECH_POSITION))
 
     assert op_calls == [1, 1]
+
+
+@pytest.mark.asyncio
+async def test_probe_status_returns_the_reply_hex_or_none() -> None:
+    """A probe sends GetStatus with the given type; no answer reads as None."""
+    lock = _make_lock()
+    lock.session = MagicMock()
+    lock.session.build_operation_command = MagicMock(return_value=bytearray(18))
+    reply = bytes.fromhex("bb0200a30300000066370000000000000000")
+    lock.session.execute = AsyncMock(return_value=reply)
+    with patch.object(Lock, "is_connected", PropertyMock(return_value=True)):
+        assert await lock.probe_status(0x03, 1.0) == reply.hex()
+        lock.session.build_operation_command.assert_called_once_with(
+            Commands.GETSTATUS, 0x03
+        )
+        lock.session.execute = AsyncMock(side_effect=TimeoutError)
+        assert await lock.probe_status(0x0F, 1.0) is None
+
+
+@pytest.mark.asyncio
+async def test_probe_gatt_reads_only_readable_characteristics() -> None:
+    """The GATT probe lists every characteristic and reads the readable ones."""
+    lock = _make_lock()
+    readable = MagicMock(uuid="2a19", properties=["read"])
+    failing = MagicMock(uuid="2a29", properties=["read"])
+    write_only = MagicMock(uuid="bd4ac611", properties=["write"])
+    service = MagicMock(uuid="180f", characteristics=[readable, failing, write_only])
+    lock.client = MagicMock(services=[service])
+
+    async def read(char: MagicMock) -> bytearray:
+        if char is failing:
+            raise BleakError("not permitted")
+        return bytearray(b"\x63")
+
+    lock.client.read_gatt_char = AsyncMock(side_effect=read)
+    with patch.object(Lock, "is_connected", PropertyMock(return_value=True)):
+        table = await lock.probe_gatt(1.0)
+
+    assert table == [
+        {
+            "service": "180f",
+            "characteristic": "2a19",
+            "properties": ["read"],
+            "value": "63",
+        },
+        {
+            "service": "180f",
+            "characteristic": "2a29",
+            "properties": ["read"],
+            "error": "not permitted",
+        },
+        {"service": "180f", "characteristic": "bd4ac611", "properties": ["write"]},
+    ]
