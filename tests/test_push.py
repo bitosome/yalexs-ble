@@ -8633,3 +8633,23 @@ async def test_probe_returns_raw_replies_and_the_gatt_table() -> None:
         "status": {"0x03": replies[0x03], "0x0f": None},
     }
     mock_lock.probe_status.assert_has_awaits([call(0x03, 1.0), call(0x0F, 1.0)])
+
+
+@pytest.mark.asyncio
+async def test_probe_reads_log_records_until_the_log_is_empty() -> None:
+    """The probe pops at most the asked number of records and stops at the end."""
+    push_lock, mock_lock = _door_sense_lock(connected=True)
+    push_lock._lock_info = _lock_info("Yale Linus L2")
+    battery = bytes([0xBB, Commands.GETLOG, 0, 0, 0x15]) + bytes(13)
+    empty = bytes([0xBB, Commands.GETLOG, 0, 0, 0x80]) + bytes(13)
+    mock_lock.get_log = AsyncMock(side_effect=[battery, empty, battery])
+    push_lock._backlog_remaining = 5
+    with patch.object(
+        push_lock, "_ensure_connected", AsyncMock(return_value=mock_lock)
+    ):
+        result = await push_lock.probe(log_records=10)
+
+    assert [entry["raw"] for entry in result["log"]] == [battery.hex(), empty.hex()]
+    assert result["log"][0]["record"].startswith("BatteryInfo(")
+    assert mock_lock.get_log.await_count == 2
+    assert push_lock._backlog_remaining is None
